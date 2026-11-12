@@ -1,142 +1,162 @@
-# Nifty 50 Stock Predictor
+# Indian Stock Research Assistant
 
-A hybrid ML-powered decision-support tool for Indian equity markets. Combines technical indicators, fundamentals, and walk-forward backtesting to produce BUY/HOLD/SELL signals with calibrated probability scores and risk ratings.
+Stage 1 of a research tool that reads Indian listed companies' quarterly results
+and earnings call transcripts (PDFs), extracts financial figures, validates them
+against Screener.in exports, and computes basic ratios.
 
-**This is not financial advice.** Predictions are probabilistic. Past performance does not guarantee future results. Always do your own research before making investment decisions.
+This stage is parsing + extraction + validation + ratios + CLI. Later stages
+add search, cited Q&A, a web UI and an API.
 
----
-
-## What it does
-
-- Fetches OHLCV data for all **Nifty 50** constituents via yfinance (15-min delayed)
-- Computes 25+ technical indicators (RSI, MACD, Bollinger Bands, ATR, OBV, moving averages)
-- Trains an **XGBoost binary classifier** per stock: "Will this stock rise >2% in 5 trading days?"
-- Exposes predictions via a **FastAPI** REST API consumed by a **React** dashboard
-- Includes honest **walk-forward backtesting** (no future leakage, no random CV splits on time series)
-- Shows **risk scores** (1-10) from ATR%, beta, and debt-to-equity
+**This is a research tool. It must never give buy/sell advice.**
 
 ---
 
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Backend | Python 3.11, FastAPI, XGBoost, scikit-learn, pandas |
-| Data | yfinance (free, 15-min delayed) |
-| Storage | SQLite (dev) / Postgres (prod) |
-| Cache | In-memory / Redis (optional) |
-| Frontend | React 18, Vite, Tailwind CSS, Recharts, Axios |
-| Deployment | Railway/Render (backend), Vercel (frontend) |
-| CI/CD | GitHub Actions |
-
----
-
-## Quick Start
-
-### Backend
+## Quickstart
 
 ```bash
-cd backend
+# 1. Python 3.11+ virtual env
 python -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
+source venv/bin/activate          # on Windows: venv\Scripts\activate
 pip install -r requirements.txt
 
-# Train models for 5 stocks first (quick test)
-python -m app.scripts.train_all --symbols RELIANCE TCS INFY HDFCBANK ICICIBANK
+# 2. Configuration
+cp .env.example .env
+# edit .env — set LLM_PROVIDER, LLM_MODEL and the matching API key
 
-# Train all 50 (takes ~15-30 min with network)
-python -m app.scripts.train_all
+# 3. Put your downloads in data/raw/<SYMBOL>/ (see "Data layout" below)
 
-# Start API
-uvicorn app.main:app --reload --port 8000
-```
-
-### Frontend
-
-```bash
-cd frontend
-npm install
-cp .env.example .env.local   # set VITE_API_URL=http://localhost:8000
-npm run dev
-# Open http://localhost:5173
-```
-
-### Docker (both services)
-
-```bash
-docker-compose up --build
-# API: http://localhost:8000
+# 4. Run the full pipeline
+python -m src.cli run-all --symbol INFY
 ```
 
 ---
 
-## API Endpoints
+## Data layout
 
-| Method | Endpoint | Description |
+Place files under `data/` using these exact names:
+
+```
+data/raw/<SYMBOL>/<SYMBOL>_<QUARTER>_results.pdf
+data/raw/<SYMBOL>/<SYMBOL>_<QUARTER>_transcript.pdf
+data/raw/<SYMBOL>/<SYMBOL>_screener.xlsx
+```
+
+- `<SYMBOL>` — the NSE ticker, uppercase. Examples: `INFY`, `LT`, `ITC`, `LTF`,
+  `BEL`, `COALINDIA`, `INDHOTEL`, `LAURUSLABS`, `VEDL`, `PRICOLLTD`.
+- `<QUARTER>` — Indian-financial-year format `Q<n>FY<yy>`, where FY runs
+  April to March. So `Q2FY27` means Jul–Sep 2026.
+- Missing files are fine: they are logged and skipped, not fatal.
+
+---
+
+## CLI
+
+Every command accepts `--symbol <SYMBOL>` to filter.
+
+```bash
+# Discover PDFs, convert each with Docling, write chunks to data/parsed/
+python -m src.cli parse   [--symbol INFY] [--force]
+
+# Send result-PDF table chunks to the LLM, store figures in DuckDB
+python -m src.cli extract [--symbol INFY]
+
+# Compare extracted figures against Screener exports; write CSV reports
+python -m src.cli validate [--symbol INFY]
+
+# Compute QoQ and YoY growth for revenue and PAT from stored figures
+python -m src.cli ratios  [--symbol INFY]
+
+# parse + extract + validate + ratios
+python -m src.cli run-all [--symbol INFY] [--force]
+```
+
+Every command prints a short summary (files processed, skipped, errors).
+
+---
+
+## What each stage does
+
+| Stage | Module | Output |
 |---|---|---|
-| GET | `/` | Health check |
-| GET | `/universe` | All supported symbols |
-| GET | `/market/overview` | Nifty, BankNifty, VIX, Sensex |
-| GET | `/stocks/{symbol}` | Fundamentals + 30d OHLCV |
-| GET | `/stocks/{symbol}/predict` | BUY/HOLD/SELL signal + risk score |
-| POST | `/backtest/{symbol}` | Walk-forward backtest on 5y data |
+| Parse | `src/ingest.py` | `data/parsed/<SYMBOL>/<file>.json` — list of page-anchored chunks (`text` or `table` in Markdown) |
+| Extract | `src/extract.py` | DuckDB table `figures` — one row per (symbol, quarter, figure) with value in INR crore, page, source text and status |
+| Validate | `src/validate.py` | `data/reports/validation_<SYMBOL>.csv` — per-row match/mismatch/missing vs Screener |
+| Ratios | `src/ratios.py` | In-memory table of QoQ/YoY growth for revenue and PAT |
+
+Figures extracted from each results PDF (consolidated basis first, standalone
+only if the consolidated column is missing):
+
+- `revenue_from_operations`
+- `total_income`
+- `ebitda` (only if stated)
+- `profit_before_tax`
+- `profit_after_tax`
+- `basic_eps`
+- `diluted_eps`
+
+Units are converted to **INR crore** on write. EPS stays in **INR per share**.
+The original unit is recorded in `unit_as_reported` so the conversion is
+auditable.
 
 ---
 
-## Running Tests
+## Reading the validation report
+
+`data/reports/validation_<SYMBOL>.csv` has one row per (quarter, metric):
+
+| Column | Meaning |
+|---|---|
+| `extracted` | our value, in INR crore (or INR for EPS) |
+| `screener` | Screener's value for the same cell |
+| `diff_pct` | abs(extracted − screener) / abs(screener) |
+| `status` | `match` if diff ≤ 1%, `mismatch` if diff > 1%, `missing` otherwise |
+| `page` | the source page number in the PDF |
+
+To triage mismatches, open the PDF at the listed page and check whether the
+number is on the consolidated or standalone side, whether we picked the right
+row, and whether the unit text matches.
+
+---
+
+## Engineering notes
+
+- `src/llm.py` is the **only** module that talks to an LLM SDK. Everything else
+  calls `complete_json(prompt, schema)`.
+- LLM responses are cached on disk under `data/llm_cache/` keyed by the prompt
+  + schema hash, so reruns cost nothing.
+- Tests never call a real LLM — they `monkeypatch src.llm.complete_json` with a
+  fake.
+- Code in `src/` uses `logging`, not `print`. The CLI is the only place that
+  writes to stdout.
+
+---
+
+## Running tests
 
 ```bash
-cd backend
-pytest tests/ -v
+pytest
 ```
 
-Tests use synthetic data — no network calls required.
+Tests use synthetic one-page PDFs and tiny Screener-style Excel files generated
+inside the test; no real company data is in the repo.
 
 ---
 
-## Deployment
+## Scope boundaries
 
-### Backend → Railway / Render
+In this stage, the tool does **not** do:
 
-1. Connect your GitHub repo
-2. Set root directory to `backend/`
-3. Build command: `pip install -r requirements.txt`
-4. Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-5. Set environment variable: `DATABASE_URL` (Postgres connection string)
+- vector search over documents
+- question answering
+- agents / chains / web scraping
+- web UI, API or Docker
 
-### Frontend → Vercel
-
-1. Import GitHub repo, set framework to Vite
-2. Root directory: `frontend/`
-3. Set env var: `VITE_API_URL=https://your-backend.railway.app`
+Those come in stages 2 and 3.
 
 ---
 
-## Roadmap
+## Not investment advice
 
-- [ ] **Sentiment**: Finnhub news + VADER (stub in `app/features/sentiment.py`)
-- [ ] **Fundamental features in ML**: wire P/E, ROE, D/E into FEATURE_COLS
-- [ ] **All NSE expansion**: swap `ACTIVE_UNIVERSE` in `universe.py`
-- [ ] **Alerts**: email/webhook on signal change
-- [ ] **Multi-class target**: BUY/HOLD/SELL instead of binary up/down
-- [ ] **Sector analysis**: group signals by GICS sector
-- [ ] **Portfolio optimizer**: Kelly criterion or mean-variance given multiple signals
-
----
-
-## Known Limitations / Deliberate Stubs
-
-| Area | Status | Notes |
-|---|---|---|
-| Sentiment | Stub (returns 0.0) | Ready to plug in VADER + Finnhub |
-| Fundamentals in ML | Not in FEATURE_COLS | Extraction works; add to FEATURE_COLS when ready |
-| Market context features | Not in FEATURE_COLS | Fetch logic in `market_context.py` |
-| Short selling | Not implemented | Long-only backtest |
-| Intraday data | Not used | Daily candles only (yfinance free tier) |
-| Hyperparameter tuning | Sane defaults | Tune per-stock with TimeSeriesSplit CV |
-
----
-
-## Disclaimer
-
-This software is for educational and research purposes only. The authors are not registered financial advisors. Nothing in this application constitutes financial advice, investment recommendations, or solicitation to buy or sell securities. Use at your own risk.
+This is a research tool. It extracts and validates figures and reports them
+back. It does not give buy / hold / sell recommendations and must not be used
+as a substitute for professional investment advice.
