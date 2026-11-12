@@ -24,10 +24,33 @@ cp .env.example .env
 # edit .env — set LLM_PROVIDER, LLM_MODEL and the matching API key
 
 # 3. Put your downloads in data/raw/<SYMBOL>/ (see "Data layout" below)
+#    (or upload them from the Streamlit UI — see next section)
 
-# 4. Run the full pipeline
+# 4a. Run from the CLI
 python -m src.cli run-all --symbol INFY
+
+# 4b. …or run the UI and click the Actions page
+streamlit run app/streamlit_app.py
 ```
+
+### The Streamlit UI
+
+```bash
+streamlit run app/streamlit_app.py
+# then open http://localhost:8501
+```
+
+The UI has five pages:
+
+| Page | What it does |
+|---|---|
+| **Dashboard** | Counts of PDFs discovered / parsed / figures stored / symbols × quarters, plus a per-company summary |
+| **Companies** | Pick a symbol: see extracted figures (with page + source text), QoQ/YoY growth, and the Screener validation report with mismatches highlighted |
+| **Validation** | Aggregate match rate across all companies, every mismatch in one table, CSV downloads |
+| **Actions** | Buttons to run `parse`, `extract`, `validate` or the full pipeline, scoped to one symbol or all |
+| **Upload** | Drop PDFs or Screener xlsx files; they're routed to `data/raw/<SYMBOL>/` by filename |
+
+The UI calls the same functions as the CLI — nothing is duplicated.
 
 ---
 
