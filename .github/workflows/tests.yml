@@ -1,0 +1,31 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      # docling pulls torch, so this step dominates the run time.
+      - run: pip install -r requirements.txt
+
+      - run: pytest -q
+        env:
+          PYTHONPATH: .
+          # No API key is set: tests mock src.llm and must never call a real LLM.
+          LLM_PROVIDER: anthropic
+
+      # Acceptance check from the stage-1 spec: run-all on an empty raw dir
+      # must report zero counts, not crash.
+      - run: python -m src.cli run-all
+        env:
+          PYTHONPATH: .
