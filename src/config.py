@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     llm_model: str = Field(default="claude-opus-4-7")
     anthropic_api_key: str = Field(default="")
     openai_api_key: str = Field(default="")
+    google_api_key: str = Field(default="")
 
     data_dir: Path = Field(default=Path("data"))
     duckdb_path: Path = Field(default=Path("data/store.duckdb"))

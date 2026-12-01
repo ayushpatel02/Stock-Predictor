@@ -104,6 +104,21 @@ def _call_openai(prompt: str, model: str, api_key: str) -> str:
     return resp.choices[0].message.content or ""
 
 
+def _call_gemini(prompt: str, model: str, api_key: str) -> str:
+    try:
+        from google import genai  # type: ignore
+        from google.genai import types  # type: ignore
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError("google-genai package not installed") from exc
+    client = genai.Client(api_key=api_key)
+    resp = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(response_mime_type="application/json"),
+    )
+    return resp.text or ""
+
+
 def complete_json(prompt: str, schema: type[T]) -> T:
     """Call the configured LLM and parse the response into `schema`.
 
@@ -143,6 +158,11 @@ def complete_json(prompt: str, schema: type[T]) -> T:
         if not api_key:
             raise RuntimeError("OPENAI_API_KEY is not set")
         raw = _call_openai(full_prompt, model, api_key)
+    elif provider == "gemini":
+        api_key = settings.google_api_key or os.environ.get("GOOGLE_API_KEY", "")
+        if not api_key:
+            raise RuntimeError("GOOGLE_API_KEY is not set")
+        raw = _call_gemini(full_prompt, model, api_key)
     else:
         raise RuntimeError(f"Unknown LLM_PROVIDER: {provider!r}")
 

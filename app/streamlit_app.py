@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -45,6 +46,55 @@ st.set_page_config(
 # ──────────────────────────────────────────────────────────────────────
 # Helpers
 # ──────────────────────────────────────────────────────────────────────
+# provider -> (settings attribute, .env variable name, example model)
+PROVIDERS: dict[str, tuple[str, str, str]] = {
+    "anthropic": ("anthropic_api_key", "ANTHROPIC_API_KEY", "claude-opus-4-7"),
+    "openai": ("openai_api_key", "OPENAI_API_KEY", "gpt-4o"),
+    "gemini": ("google_api_key", "GOOGLE_API_KEY", "gemini-2.5-flash"),
+}
+
+
+def _apply_llm_override() -> None:
+    """Re-apply UI-entered LLM settings on every rerun.
+
+    Streamlit reruns the script top to bottom, and may reload modules, so the
+    chosen provider is kept in session_state and pushed back onto `settings`
+    rather than relying on the singleton holding a mutation.
+    """
+    saved = st.session_state.get("llm_override")
+    if not saved:
+        return
+    settings.llm_provider = saved["provider"]
+    settings.llm_model = saved["model"]
+    if saved.get("key"):
+        setattr(settings, PROVIDERS[saved["provider"]][0], saved["key"])
+
+
+def _key_is_set(provider: str) -> bool:
+    attr, env_name, _ = PROVIDERS[provider]
+    return bool(getattr(settings, attr, "") or os.environ.get(env_name, ""))
+
+
+def _write_env(updates: dict[str, str]) -> Path:
+    """Update or append keys in .env, leaving every other line untouched."""
+    env_path = ROOT / ".env"
+    lines = env_path.read_text().splitlines() if env_path.exists() else []
+    written: set[str] = set()
+    out: list[str] = []
+    for line in lines:
+        name = line.split("=", 1)[0].strip() if "=" in line else None
+        if name in updates:
+            out.append(f"{name}={updates[name]}")
+            written.add(name)
+        else:
+            out.append(line)
+    for name, value in updates.items():
+        if name not in written:
+            out.append(f"{name}={value}")
+    env_path.write_text("\n".join(out) + "\n")
+    return env_path
+
+
 def _list_symbols_from_raw() -> list[str]:
     if not settings.raw_dir.exists():
         return []
@@ -102,6 +152,70 @@ st.sidebar.caption("Indian stock results & transcripts")
 
 PAGES = ["Dashboard", "Companies", "Validation", "Actions", "Upload"]
 page = st.sidebar.radio("Navigation", PAGES, label_visibility="collapsed")
+
+_apply_llm_override()
+
+st.sidebar.divider()
+_current = settings.llm_provider.lower()
+_ok = _key_is_set(_current) if _current in PROVIDERS else False
+with st.sidebar.expander(
+    f"{'🟢' if _ok else '🔴'} LLM — {_current}", expanded=not _ok
+):
+    if not _ok:
+        st.caption("Extract needs a key. Parse, validate and ratios do not.")
+
+    provider = st.selectbox(
+        "Provider",
+        list(PROVIDERS),
+        index=list(PROVIDERS).index(_current) if _current in PROVIDERS else 0,
+    )
+    attr, env_name, example = PROVIDERS[provider]
+
+    model = st.text_input(
+        "Model",
+        value=settings.llm_model if provider == _current else example,
+        placeholder=example,
+    )
+    key = st.text_input(
+        "API key",
+        type="password",
+        placeholder="paste to set, leave blank to keep current",
+    )
+
+    if st.button("Use for this session", use_container_width=True):
+        st.session_state["llm_override"] = {
+            "provider": provider,
+            "model": model.strip() or example,
+            "key": key.strip(),
+        }
+        _apply_llm_override()
+        st.success(f"Using {provider}")
+        st.rerun()
+
+    if st.button("Save to .env", use_container_width=True):
+        if not key.strip():
+            st.warning("Enter a key first — nothing was written.")
+        else:
+            path = _write_env(
+                {
+                    "LLM_PROVIDER": provider,
+                    "LLM_MODEL": model.strip() or example,
+                    env_name: key.strip(),
+                }
+            )
+            st.session_state["llm_override"] = {
+                "provider": provider,
+                "model": model.strip() or example,
+                "key": key.strip(),
+            }
+            _apply_llm_override()
+            st.success(f"Written to {path.name}")
+
+    st.caption(
+        "The key stays in this app unless you save it. `.env` is git-ignored. "
+        "Anyone who can reach this page can use the key, so keep the app on "
+        "localhost."
+    )
 
 st.sidebar.divider()
 st.sidebar.markdown("**Data paths**")
