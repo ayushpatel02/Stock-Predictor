@@ -138,11 +138,13 @@ def _active_pdf_reader() -> str:
 
 
 def _list_symbols_from_raw() -> list[str]:
-    if not settings.raw_dir.exists():
-        return []
-    return sorted(
-        d.name for d in settings.raw_dir.iterdir() if d.is_dir() and not d.name.startswith(".")
-    )
+    """Symbols discovery actually found, not the folder names under data/raw/.
+
+    Discovery walks recursively and reads the symbol from the FILE name, so a
+    folder is only an organising convenience. Listing folders here offered
+    scopes that match nothing — picking one silently did nothing.
+    """
+    return sorted({d.symbol for d in discover()})
 
 
 def _list_symbols_from_db() -> list[str]:

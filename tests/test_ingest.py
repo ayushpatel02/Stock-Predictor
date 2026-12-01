@@ -68,3 +68,30 @@ def test_parse_file_round_trip(_isolated_data_dir, make_pdf):
     chunks = json.loads(out.read_text())
     assert isinstance(chunks, list)
     assert all("page" in c for c in chunks)
+
+
+def test_folder_name_does_not_determine_symbol(_isolated_data_dir, make_pdf):
+    """Discovery reads the symbol from the FILE name, not its folder.
+
+    A user organising downloads into folders named after companies saw those
+    folder names offered as scopes in the UI, where they matched nothing.
+    """
+    from src.config import settings
+
+    # A correctly-named file inside a differently-named folder.
+    (settings.raw_dir / "Reliance").mkdir(parents=True)
+    make_pdf(settings.raw_dir / "Reliance" / "INFY_Q2FY27_results.pdf", [["x"]])
+
+    # Folders with nothing discoverable in them.
+    (settings.raw_dir / "HDFC Bank").mkdir(parents=True)
+    (settings.raw_dir / "Jio Platforms").mkdir(parents=True)
+
+    found = discover()
+    symbols = {d.symbol for d in found}
+
+    assert symbols == {"INFY"}, "the folder name must not become a symbol"
+
+
+def test_symbol_with_a_space_is_rejected():
+    """'HDFC Bank' cannot be a symbol - the pattern allows no spaces."""
+    assert FILE_RE.match("HDFC Bank_Q2FY27_results.pdf") is None
