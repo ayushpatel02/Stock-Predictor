@@ -14,6 +14,7 @@ from typing import Iterable
 from src.ingest import load_parsed
 from src.llm import complete_json
 from src.models import Chunk, ExtractedFigure, ExtractedFigures, FIGURE_NAMES
+from src.sanity import check_arithmetic, looks_ocr_corrupted
 from src.store import connect, upsert_figure
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,45 @@ def _simplify(s: str) -> str:
     return " ".join(s.split()).lower()
 
 
+def _apply_sanity(figs: list[ExtractedFigure]) -> list[ExtractedFigure]:
+    """Downgrade figures that contradict the filing or look OCR-corrupted.
+
+    A figure found on its stated page is otherwise marked "verified", which
+    would be badly misleading for a scanned filing where OCR reads a thousands
+    separator as a decimal point: 24,609 becomes 24.609, a 1000x error whose
+    source text matches perfectly.
+    """
+    values = {f.name: f.value for f in figs}
+    arithmetic_failures = check_arithmetic(values)
+
+    out: list[ExtractedFigure] = []
+    for fig in figs:
+        if fig.status == "unverified":
+            out.append(fig)  # already the weaker claim; leave it
+            continue
+
+        bad_digits = looks_ocr_corrupted(fig.source_text)
+        if bad_digits:
+            logger.warning(
+                "%s: source text carries OCR-corrupted digits %s",
+                fig.name,
+                bad_digits,
+            )
+            out.append(fig.model_copy(update={"status": "suspect"}))
+            continue
+
+        if arithmetic_failures and fig.name in values:
+            out.append(fig.model_copy(update={"status": "suspect"}))
+            continue
+
+        out.append(fig)
+
+    for failure in arithmetic_failures:
+        logger.warning("arithmetic check failed: %s", failure)
+
+    return out
+
+
 def _build_prompt(symbol: str, quarter: str, table_chunks: list[Chunk]) -> str:
     """Build the LLM prompt. Each table is labelled with its page number."""
     header = (
@@ -114,15 +154,23 @@ def extract_figures_for_doc(symbol: str, quarter: str) -> list[ExtractedFigure]:
     prompt = _build_prompt(symbol, quarter, tables)
     parsed = complete_json(prompt, ExtractedFigures)
 
-    out: list[ExtractedFigure] = []
+    checked = _apply_sanity(
+        [_verify_source_text(_normalise_value(f), chunks) for f in parsed.as_list()]
+    )
+
     with connect() as con:
-        for fig in parsed.as_list():
-            fig = _normalise_value(fig)
-            fig = _verify_source_text(fig, chunks)
+        for fig in checked:
             upsert_figure(con, symbol, quarter, fig)
-            out.append(fig)
-    logger.info("stored %d figures for %s %s", len(out), symbol, quarter)
-    return out
+
+    suspect = sum(1 for f in checked if f.status == "suspect")
+    logger.info(
+        "stored %d figures for %s %s (%d suspect)",
+        len(checked),
+        symbol,
+        quarter,
+        suspect,
+    )
+    return checked
 
 
 def extract_all(symbol: str | None = None) -> dict:

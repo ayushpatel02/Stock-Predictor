@@ -139,6 +139,7 @@ def _status_badge(status: str) -> str:
         "missing": "#64748b",
         "verified": "#16a34a",
         "unverified": "#f59e0b",
+        "suspect": "#dc2626",
     }
     c = colors.get(status, "#64748b")
     return f'<span style="color:{c};font-weight:600">● {status}</span>'
@@ -344,10 +345,19 @@ def page_companies() -> None:
             total = len(df_all)
             verified = int((df_all["status"] == "verified").sum())
             unverified = int((df_all["status"] == "unverified").sum())
-            c1, c2, c3 = st.columns(3)
+            suspect = int((df_all["status"] == "suspect").sum())
+            c1, c2, c3, c4 = st.columns(4)
             c1.metric("Total figures", total)
             c2.metric("Verified", verified)
-            c3.metric("Unverified", unverified)
+            c3.metric("Suspect", suspect, delta_color="inverse")
+            c4.metric("Unverified", unverified)
+            if suspect:
+                st.warning(
+                    f"{suspect} figure(s) marked **suspect** — found on the "
+                    "stated page but contradicting the filing's own arithmetic, "
+                    "or carrying OCR-corrupted digits. Check these against the "
+                    "PDF before relying on them."
+                )
 
     with tab_growth:
         st.subheader(f"{sym} — QoQ / YoY growth")

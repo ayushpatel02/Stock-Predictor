@@ -8,7 +8,9 @@ from pydantic import BaseModel, Field, field_validator
 DocType = Literal["results", "transcript"]
 Basis = Literal["consolidated", "standalone"]
 ChunkType = Literal["text", "table"]
-FigureStatus = Literal["verified", "unverified"]
+# "suspect" = found on its stated page, but it contradicts the filing's own
+# arithmetic or carries OCR-corrupted digits. Never silently "verified".
+FigureStatus = Literal["verified", "unverified", "suspect"]
 ValidationStatus = Literal["match", "mismatch", "missing"]
 
 FIGURE_NAMES = (
