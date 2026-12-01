@@ -12,6 +12,7 @@ Shows:
 """
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import os
@@ -93,6 +94,47 @@ def _write_env(updates: dict[str, str]) -> Path:
             out.append(f"{name}={value}")
     env_path.write_text("\n".join(out) + "\n")
     return env_path
+
+
+def _parsed_counts(symbol: str, quarter: str, doc_type: str) -> tuple[int, int] | None:
+    """Return (chunks, tables) for a parsed document, or None if not parsed."""
+    path = settings.parsed_dir / symbol / f"{symbol}_{quarter}_{doc_type}.json"
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    return len(data), sum(1 for c in data if c.get("chunk_type") == "table")
+
+
+def _discovered_frame(discovered) -> pd.DataFrame:
+    """Discovered PDFs with what parsing actually got out of each one.
+
+    The tables column is the one that matters: a filing that parses fine but
+    yields no tables has nothing for extraction to work on, and that used to
+    be invisible here.
+    """
+    rows = []
+    for d in discovered:
+        counts = _parsed_counts(d.symbol, d.quarter, d.doc_type)
+        rows.append(
+            {
+                "symbol": d.symbol,
+                "quarter": d.quarter,
+                "type": d.doc_type,
+                "file": d.path.name,
+                "chunks": "—" if counts is None else counts[0],
+                "tables": "—" if counts is None else counts[1],
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _active_pdf_reader() -> str:
+    return (
+        "docling" if importlib.util.find_spec("docling") is not None else "pdfplumber"
+    )
 
 
 def _list_symbols_from_raw() -> list[str]:
@@ -219,6 +261,17 @@ with st.sidebar.expander(
     )
 
 st.sidebar.divider()
+_reader = _active_pdf_reader()
+st.sidebar.markdown(f"**PDF reader** · `{_reader}`")
+st.sidebar.caption(
+    "pdfplumber is the baseline and needs no extra install. "
+    "`pip install docling` adds better layout detection on awkward PDFs "
+    "(~3GB), and is used automatically when present."
+    if _reader == "pdfplumber"
+    else "docling is installed and used first; pdfplumber takes over if it fails."
+)
+
+st.sidebar.divider()
 st.sidebar.markdown("**Data paths**")
 st.sidebar.code(
     f"raw      {settings.raw_dir}\n"
@@ -270,18 +323,20 @@ def page_dashboard() -> None:
                 "Add them in the **Upload** or **Actions** pages."
             )
         else:
-            df = pd.DataFrame(
-                [
-                    {
-                        "symbol": d.symbol,
-                        "quarter": d.quarter,
-                        "type": d.doc_type,
-                        "file": d.path.name,
-                    }
-                    for d in discovered
-                ]
-            )
+            df = _discovered_frame(discovered)
             st.dataframe(df, use_container_width=True, hide_index=True)
+
+            empty = df[(df["tables"] == 0)]
+            if not empty.empty:
+                names = ", ".join(empty["file"].tolist())
+                st.warning(
+                    f"**No tables found in: {names}**\n\n"
+                    "Extraction only reads table chunks, so these yield nothing. "
+                    "The usual cause is the wrong document — a *Notice of Board "
+                    "Meeting* or *Outcome* letter rather than the results "
+                    "statement itself. A real statement runs several pages of "
+                    "numeric tables."
+                )
 
     with col_right:
         st.subheader("Figures by company")
@@ -485,12 +540,23 @@ def page_actions() -> None:
 
     with b1:
         if st.button("Parse", use_container_width=True):
-            with st.spinner("Parsing PDFs with Docling…"):
+            with st.spinner(f"Reading PDFs with {_active_pdf_reader()}…"):
                 r = parse_all(symbol=target, force=force)
             st.success(
                 f"parse — found={r['found']} processed={r['processed']} "
                 f"errors={len(r['errors'])}"
             )
+            after = _discovered_frame(discover())
+            got = after[after["tables"] != "—"]
+            if not got.empty:
+                total_tables = int(got["tables"].sum())
+                st.caption(f"{total_tables} table(s) found across parsed files.")
+                if total_tables == 0:
+                    st.warning(
+                        "No tables in any parsed file — extraction will find "
+                        "nothing. Check you have the results statement, not a "
+                        "covering letter."
+                    )
             if r["errors"]:
                 st.code("\n".join(r["errors"]))
 
