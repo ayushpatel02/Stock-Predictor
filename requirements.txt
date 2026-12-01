@@ -12,8 +12,13 @@ duckdb>=1.0.0
 pandas>=2.2.0
 openpyxl>=3.1.0
 
-# PDF parsing
-docling>=2.0.0
+# PDF parsing. pdfplumber is the baseline: pure Python, no system binaries and
+# no ML model, so parsing is deterministic and always available.
+pdfplumber>=0.11.0
+
+# Optional upgrade. docling detects layout better on awkward PDFs, but pulls
+# torch (~3GB) and is skipped automatically when absent:
+#   pip install docling
 
 # LLM providers
 anthropic>=0.40.0

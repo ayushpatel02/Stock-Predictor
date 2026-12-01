@@ -77,7 +77,7 @@ data/raw/<SYMBOL>/<SYMBOL>_screener.xlsx
 Every command accepts `--symbol <SYMBOL>` to filter.
 
 ```bash
-# Discover PDFs, convert each with Docling, write chunks to data/parsed/
+# Discover PDFs, read each one, write page-anchored chunks to data/parsed/
 python -m src.cli parse   [--symbol INFY] [--force]
 
 # Send result-PDF table chunks to the LLM, store figures in DuckDB
@@ -102,6 +102,23 @@ Every command prints a short summary (files processed, skipped, errors).
 | Stage | Module | Output |
 |---|---|---|
 | Parse | `src/ingest.py` | `data/parsed/<SYMBOL>/<file>.json` — list of page-anchored chunks (`text` or `table` in Markdown) |
+
+### Which PDF reader runs
+
+`pdfplumber` is the baseline and is installed by `requirements.txt`. It is pure
+Python — no system binaries, no ML model — so parsing is deterministic and
+always available.
+
+`docling` is an optional upgrade with better layout detection on awkward PDFs,
+but it pulls `torch` (~3 GB):
+
+```bash
+pip install docling
+```
+
+When docling is installed it is used first; if it is absent, or its model fails
+on a given document, pdfplumber takes over and parsing continues. The parse log
+names which reader ran and how many tables it found.
 | Extract | `src/extract.py` | DuckDB table `figures` — one row per (symbol, quarter, figure) with value in INR crore, page, source text and status |
 | Validate | `src/validate.py` | `data/reports/validation_<SYMBOL>.csv` — per-row match/mismatch/missing vs Screener |
 | Ratios | `src/ratios.py` | In-memory table of QoQ/YoY growth for revenue and PAT |

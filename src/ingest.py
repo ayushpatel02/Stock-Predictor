@@ -7,6 +7,7 @@ data/parsed/<SYMBOL>/<file>.json.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import logging
 import re
@@ -71,6 +72,78 @@ def discover(raw_dir: Path | None = None) -> list[DiscoveredFile]:
     return out
 
 
+def _rows_to_markdown(rows: list[list[str | None]]) -> str:
+    """Render extracted table rows as a Markdown table.
+
+    Keeps the same shape Docling produces, so downstream code does not care
+    which reader found the table.
+    """
+    cleaned = [
+        [" ".join((cell or "").split()) for cell in row]
+        for row in rows
+        if any(cell and cell.strip() for cell in row)
+    ]
+    if not cleaned:
+        return ""
+    width = max(len(r) for r in cleaned)
+    cleaned = [r + [""] * (width - len(r)) for r in cleaned]
+    header, *body = cleaned
+    lines = [
+        "| " + " | ".join(header) + " |",
+        "| " + " | ".join("---" for _ in header) + " |",
+    ]
+    lines += ["| " + " | ".join(r) + " |" for r in body]
+    return "\n".join(lines)
+
+
+def _pdfplumber_chunks(pdf_path: Path) -> list[tuple[int, str, str]]:
+    """Parse with pdfplumber: pure Python, no system binaries, no ML model.
+
+    This is the baseline reader. It is deterministic, so a page either yields
+    its table or it does not — there is no model that can decline to answer.
+    """
+    try:
+        import pdfplumber  # type: ignore
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError(
+            "No PDF reader available. Install pdfplumber (pip install pdfplumber)."
+        ) from exc
+
+    chunks: list[tuple[int, str, str]] = []
+    with pdfplumber.open(str(pdf_path)) as pdf:
+        for page_no, page in enumerate(pdf.pages, start=1):
+            for rows in page.extract_tables():
+                md = _rows_to_markdown(rows)
+                if md:
+                    chunks.append((page_no, "table", md))
+            text = page.extract_text() or ""
+            if text.strip():
+                chunks.append((page_no, "text", text.strip()))
+    return chunks
+
+
+def _extract_chunks(pdf_path: Path) -> tuple[list[tuple[int, str, str]], str]:
+    """Parse `pdf_path` with the best available reader.
+
+    Docling detects layout better when it is installed, but it is a heavy
+    optional dependency and its model can fail on a given document. Either
+    way pdfplumber takes over, so parsing never depends on docling being
+    present or on its model succeeding.
+
+    Returns (chunks, reader_name).
+    """
+    if importlib.util.find_spec("docling") is not None:
+        try:
+            return _docling_chunks(pdf_path), "docling"
+        except Exception as exc:  # noqa: BLE001 - any docling failure falls back
+            logger.warning(
+                "docling failed on %s (%s); falling back to pdfplumber",
+                pdf_path.name,
+                exc,
+            )
+    return _pdfplumber_chunks(pdf_path), "pdfplumber"
+
+
 def _docling_chunks(pdf_path: Path) -> list[tuple[int, str, str]]:
     """Return a list of (page, chunk_type, content) tuples for `pdf_path`.
 
@@ -78,12 +151,7 @@ def _docling_chunks(pdf_path: Path) -> list[tuple[int, str, str]]:
 
     Docling's public API evolves; we try the current (as of 2.x) DocumentConverter.
     """
-    try:
-        from docling.document_converter import DocumentConverter  # type: ignore
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError(
-            "docling is not installed. Install from requirements.txt."
-        ) from exc
+    from docling.document_converter import DocumentConverter  # type: ignore
 
     converter = DocumentConverter()
     result = converter.convert(str(pdf_path))
@@ -148,7 +216,7 @@ def parse_file(f: DiscoveredFile, *, force: bool = False) -> Path:
             return out_path
 
         doc_id = f"{f.symbol}_{f.quarter}_{f.doc_type}"
-        raw_chunks = _docling_chunks(f.path)
+        raw_chunks, reader = _extract_chunks(f.path)
         chunks = [
             Chunk(
                 doc_id=doc_id,
@@ -165,7 +233,20 @@ def parse_file(f: DiscoveredFile, *, force: bool = False) -> Path:
             json.dumps([c.model_dump() for c in chunks], indent=2, ensure_ascii=False)
         )
         mark_parsed(con, str(f.path), sha)
-        logger.info("parsed %s → %s (%d chunks)", f.path.name, out_path, len(chunks))
+        tables = sum(1 for c in chunks if c.chunk_type == "table")
+        logger.info(
+            "parsed %s with %s → %d chunks, %d tables",
+            f.path.name,
+            reader,
+            len(chunks),
+            tables,
+        )
+        if not tables:
+            logger.warning(
+                "%s produced no tables — extraction will find nothing. "
+                "Is this a results statement, or a covering letter?",
+                f.path.name,
+            )
     return out_path
 
 
