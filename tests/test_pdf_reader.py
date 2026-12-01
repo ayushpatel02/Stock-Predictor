@@ -116,3 +116,63 @@ def test_whitespace_runs_are_collapsed():
 
 def test_entirely_empty_table_yields_nothing():
     assert _rows_to_markdown([[None, None], ["", ""]]) == ""
+
+
+# ---------- non-PDF detection ----------
+
+
+def test_html_error_page_saved_as_pdf_is_named_clearly(tmp_path):
+    """curl against a bot-protected site saves the error page as .pdf.
+
+    Verbatim shape of what infosys.com returned to a real download attempt.
+    Without this check the failure surfaces as a pdfminer traceback that says
+    nothing about the cause.
+    """
+    from src.ingest import NotAPdfError, _check_is_pdf
+
+    bad = tmp_path / "INFY_Q2FY27_results.pdf"
+    bad.write_bytes(
+        b"<HTML><HEAD>\n<TITLE>Access Denied</TITLE>\n</HEAD><BODY>\n"
+        b"<H1>Access Denied</H1>\nYou don't have permission to access "
+        b"this server.<P>\n</BODY></HTML>\n"
+    )
+
+    with pytest.raises(NotAPdfError) as exc:
+        _check_is_pdf(bad)
+
+    message = str(exc.value)
+    assert "is not a PDF" in message
+    assert "HTML page" in message
+    assert "browser" in message, "must say how to get the real file"
+
+
+def test_truncated_or_empty_file_is_rejected(tmp_path):
+    from src.ingest import NotAPdfError, _check_is_pdf
+
+    empty = tmp_path / "x.pdf"
+    empty.write_bytes(b"")
+    with pytest.raises(NotAPdfError):
+        _check_is_pdf(empty)
+
+
+def test_a_real_pdf_passes(results_pdf):
+    from src.ingest import _check_is_pdf
+
+    _check_is_pdf(results_pdf)  # must not raise
+
+
+def test_parse_all_reports_the_reason_without_a_traceback(tmp_path, monkeypatch):
+    """The bad file is reported as an error, and parsing continues."""
+    from src.config import settings
+    from src.ingest import parse_all
+
+    (settings.raw_dir / "INFY").mkdir(parents=True, exist_ok=True)
+    (settings.raw_dir / "INFY" / "INFY_Q2FY27_results.pdf").write_bytes(
+        b"<html><body>Access Denied</body></html>"
+    )
+
+    result = parse_all(symbol="INFY")
+
+    assert result["processed"] == 0
+    assert len(result["errors"]) == 1
+    assert "is not a PDF" in result["errors"][0]

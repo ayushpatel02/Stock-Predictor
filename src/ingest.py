@@ -38,6 +38,35 @@ class DiscoveredFile:
     doc_type: DocType
 
 
+class NotAPdfError(ValueError):
+    """The file does not start with %PDF-, so no reader can open it."""
+
+
+def _check_is_pdf(path: Path) -> None:
+    """Raise NotAPdfError with a useful message if `path` is not a PDF.
+
+    Downloading a filing with curl from a site that blocks non-browser clients
+    saves the error page under the .pdf name. Without this check the failure
+    surfaces as a pdfminer traceback, which says nothing about the real cause.
+    """
+    with path.open("rb") as fh:
+        head = fh.read(1024)
+    if head.startswith(b"%PDF-"):
+        return
+
+    size = path.stat().st_size
+    lowered = head.lower()
+    if b"<html" in lowered or b"<!doctype html" in lowered:
+        detail = (
+            " It is an HTML page, which usually means the download returned an "
+            "error page instead of the file. Sites that block automated "
+            "downloads need the file fetched from a browser."
+        )
+    else:
+        detail = ""
+    raise NotAPdfError(f"{path.name} is not a PDF ({size:,} bytes).{detail}")
+
+
 def _sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -204,6 +233,8 @@ def parse_file(f: DiscoveredFile, *, force: bool = False) -> Path:
     Skips if the file has already been parsed with the same hash and --force
     was not given.
     """
+    _check_is_pdf(f.path)
+
     out_dir = settings.parsed_dir / f.symbol
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / (f.path.stem + ".json")
@@ -274,6 +305,10 @@ def parse_all(symbol: str | None = None, *, force: bool = False) -> dict:
             out = parse_file(f, force=force)
             if out.exists():
                 processed += 1
+        except NotAPdfError as exc:
+            # A known, explainable cause: log the reason, not a traceback.
+            logger.error("%s", exc)
+            errors.append(str(exc))
         except Exception as exc:  # noqa: BLE001
             logger.exception("failed to parse %s", f.path)
             errors.append(f"{f.path}: {exc}")

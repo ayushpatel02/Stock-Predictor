@@ -557,8 +557,13 @@ def page_actions() -> None:
                         "nothing. Check you have the results statement, not a "
                         "covering letter."
                     )
-            if r["errors"]:
-                st.code("\n".join(r["errors"]))
+            for err in r["errors"]:
+                # A non-PDF has a known cause and a known fix, so say it rather
+                # than printing it as raw output.
+                if "is not a PDF" in err:
+                    st.error(err)
+                else:
+                    st.code(err)
 
     with b2:
         if st.button("Extract", use_container_width=True):
